@@ -1,0 +1,505 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{url}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\graphicspath{{../figures/}{figures/}}
+
+\renewcommand{\topfraction}{0.9}
+\renewcommand{\dbltopfraction}{0.9}
+\renewcommand{\textfraction}{0.07}
+\renewcommand{\floatpagefraction}{0.75}
+\renewcommand{\dblfloatpagefraction}{0.75}
+\raggedbottom
+
+\begin{document}
+
+\title{Quality-Matched Timing of Quantum-Inspired and Classical Heuristics for Unsplittable Flow Routing in Software-Defined Networks}
+
+\author{
+\IEEEauthorblockN{Gurupriya M}
+\IEEEauthorblockA{\textit{Dept. of Computer Science and Engineering}\\
+\textit{Amrita School of Computing, Bengaluru}\\
+Amrita Vishwa Vidyapeetham, India\\
+m\_gurupriya@blr.amrita.edu}
+\and
+\IEEEauthorblockN{Ram Teja Reddy Medapati}
+\IEEEauthorblockA{\textit{Dept. of Computer Science and Engineering}\\
+\textit{Amrita School of Computing, Bengaluru}\\
+Amrita Vishwa Vidyapeetham, India\\
+bl.sc.p2dsc26032@bl.students.amrita.edu}
+\and
+\IEEEauthorblockN{Haishwarya Somanathan}
+\IEEEauthorblockA{\textit{Dept. of Computer Science and Engineering}\\
+\textit{Amrita School of Computing, Bengaluru}\\
+Amrita Vishwa Vidyapeetham, India\\
+bl.sc.p2dsc26010@bl.students.amrita.edu}
+}
+
+\maketitle
+
+% =====================================================================
+\begin{abstract}
+An SDN controller that pins every flow to one path must solve an NP-hard combinatorial problem each time the traffic changes. Quantum-inspired (QI) heuristics are often presented as a faster way to do this, but such claims usually compare the time needed to exhaust a budget instead of the time needed to reach a given solution quality. We cast per-flow path selection as a quadratic unconstrained binary optimization (QUBO) problem with a congestion-aware convex cost. Every instance is bounded from below by a Frank--Wolfe relaxation, so each heuristic's distance from optimality is known. Four QI solvers (simulated quantum annealing, SQA; simulated bifurcation, SB; a quantum-inspired evolutionary algorithm, QEA; and quantum-behaved particle swarm optimization, QPSO) are compared with shortest path and four classical metaheuristics. All solvers receive one shared budget unit and an identical tuning effort, and speed is compared only at matched quality. Experiments use three topologies rebuilt from a public corpus of 375\,000 packet-level simulations and synthetic networks of up to 200 nodes (159\,200 binary variables). Over 2\,019 logged runs, SA, tabu search and SQA finish within 0.01\,\% of the bound on every topology, while SB ends 0.5--6\,\% above it and QEA and QPSO 25\,\% or more above it on Germany50. SB completes its budget about 2.4 times faster than SA, but it never reaches the 1\,\% quality target on Germany50. Against quality-tuned SA, SQA reaches the 1\,\% target 6.5 times sooner on Germany50 but is slower on NSFNet. A speed-tuned SA, however, matches SQA's early progress on all three networks. Compared with shortest path, the best routings cut the estimated mean delay on Germany50 by 67\,\% and lower the peak link utilization from 119\,\% to 67\,\%.
+\end{abstract}
+
+\begin{IEEEkeywords}
+software-defined networking, unsplittable flow, QUBO, simulated quantum annealing, simulated bifurcation, metaheuristics, benchmarking
+\end{IEEEkeywords}
+
+% =====================================================================
+\section{Introduction}
+
+OpenFlow lets a central controller write an explicit forwarding entry for every flow at every switch~\cite{mckeown2008,kreutz2015}. Wide-area operators use this control to push links toward full utilization~\cite{jain2013}. Choosing one path per demand, however, is the unsplittable multicommodity flow problem, which is NP-hard~\cite{kleinberg1996}. Even the restricted variant of tuning OSPF link weights remains NP-hard~\cite{fortz2000}. Practical controllers therefore fall back on heuristics such as annealing, tabu search, genetic algorithms and particle swarms~\cite{kirkpatrick1983,glover1989,holland1975,kennedy1995}.
+
+A second family of heuristics comes from quantum computing. Ising and QUBO forms make combinatorial problems native to quantum annealers~\cite{kadowaki1998,lucas2014}. Classical algorithms that imitate quantum dynamics on ordinary CPUs, such as path-integral annealing~\cite{martonak2002}, bifurcation-based oscillator networks~\cite{goto2019,goto2021}, qubit-encoded evolution~\cite{han2002} and quantum-potential swarms~\cite{sun2004}, can run the same formulations today. They are regularly described as faster than classical search. R{\o}nnow \emph{et al.}~\cite{ronnow2014} warned, though, that a speedup is only meaningful against an equally optimized baseline at equal solution quality.
+
+We apply this standard to SDN routing. Our question is simple: when both sides are tuned with the same effort and must reach the same cost, does a QI optimizer find good per-flow routes sooner than a classical one? The work makes four contributions:
+\begin{itemize}
+\item a congestion-aware QUBO for per-flow path choice with flow-specific penalty weights and a closed-form coupling matrix, together with a Frank--Wolfe lower bound that certifies the distance to optimality of every reported solution;
+\item a comparison protocol built on a common budget unit, equal random-search tuning, a capacity audit of each routing, run-status logging, and a speedup computed only between runs that reach the same target;
+\item an evaluation on three real topologies reconstructed from a public packet-level corpus~\cite{bnn_datasets,rusek2020} and on synthetic networks of up to 200 nodes, covering 2\,019 runs across main, ablation, scalability, equal-time and multi-core experiments;
+\item evidence that the apparent advantage of QI methods depends on how the classical baseline is tuned and on whether runtime is measured to a fixed budget or to a fixed quality.
+\end{itemize}
+
+% =====================================================================
+\section{Related Work}
+
+\textit{Centralized traffic engineering.} Surveys of SDN~\cite{kreutz2015} cover the many ways a global view can steer traffic. B4~\cite{jain2013} splits WAN demand across tunnels, and weight optimization for OSPF~\cite{fortz2000} retains hop-by-hop forwarding. Neither of these returns a single path per flow together with a bound on how far that choice is from the best possible.
+
+\textit{Data-driven network models.} RouteNet~\cite{rusek2020} predicts per-path delay and jitter with a graph neural network, and deep reinforcement learning has been used to learn link weights~\cite{stampa2017}. These models are accurate evaluators but do not perform combinatorial search. We use the simulation datasets released alongside RouteNet~\cite{bnn_datasets} as ground truth.
+
+\textit{QUBO and QI optimization in communications.} Lucas~\cite{lucas2014} catalogued Ising formulations of NP-hard problems, and Glover \emph{et al.}~\cite{glover2019} discussed how to choose penalty weights. Quantum annealing has been tested on interference management~\cite{wang2016} and on MIMO detection~\cite{kim2019}, at sizes limited by hardware. The QI solvers in this study are SQA~\cite{martonak2002}, ballistic SB~\cite{goto2021}, QEA~\cite{han2002} and QPSO~\cite{sun2004}.
+
+\textit{Fair benchmarking.} Time-to-target analysis and the requirement of an equally optimized classical baseline~\cite{ronnow2014} are standard in quantum annealing studies. We did not find an SDN routing study that applies both to problems with thousands of flows.
+
+% =====================================================================
+\section{Dataset and Preliminary Analysis}
+
+\subsection{Source corpus}
+The study is built on the network-modeling datasets of the Barcelona Neural Networking Center~\cite{bnn_datasets}, produced with the RouteNet simulation pipeline~\cite{rusek2020}. After consolidation the corpus contains 375\,000 samples from three topologies: NSFNet (14 nodes, 42 directed links), GEANT2 (24, 74) and Germany50 (50, 176). The samples cover five traffic-intensity ranges, $\lambda\in\{8\text{--}10,\dots,16\text{--}18\}$, and 200 routing tables per topology. Each sample pairs a traffic matrix and a next-hop table with the simulated delay, jitter, loss, utilization and energy (Table~\ref{tab:data}).
+
+\begin{table}[t]
+\centering
+\caption{Corpus and Data-Quality Summary}
+\label{tab:data}
+\begin{tabular}{@{}ll@{}}
+\toprule
+Property & Value \\
+\midrule
+Samples / scalar attributes & 375\,000 / 40 \\
+Simulator files (samples each) & 3\,000 (125) \\
+Train / test partition & 70\,/\,30, grouped by file \\
+Missing values, duplicates & none, none \\
+Samples with zero loss & 26.9\,\% (NSFNet 43.5\,\%, Germany50 9.8\,\%) \\
+Leakage-prone attributes & PDR, throughput ratio, dropped packets \\
+Train--test KS distance & $\le 0.05$ for every KPI \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Findings that shape the objective}
+Three observations from the corpus guided the formulation. (i) The most heavily loaded link dominates network quality. Within a topology, the rank correlation of maximum utilization with mean delay and with loss is 0.97, whereas the correlation with path length is about 0.09. (ii) Loss stays close to zero until a link approaches saturation and then rises sharply (Fig.~\ref{fig:knee}), so link cost has to grow faster than linearly with load. (iii) No single routing table wins everywhere. On GEANT2 the best weighted table lowers mean delay by roughly 40\,\% relative to shortest path, whereas others raise it by more than 60\,\%. The best table also changes with $\lambda$. Routing therefore has to be recomputed for each traffic matrix. Three attributes (PDR, throughput ratio, dropped packets) are algebraic functions of the loss target, so they were excluded from every predictive model.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{eda11_loss_knee.png}
+\caption{Mean packet loss versus utilization of the busiest link in the corpus. Loss grows abruptly once utilization approaches 100\,\%.}
+\label{fig:knee}
+\end{figure}
+
+\subsection{Topology recovery and KPI estimation}
+The corpus records routing tables, not link lists. We therefore take the directed link set to be the union of node/next-hop pairs over the 200 tables of each topology. Reported mean utilization is linear in the inverse capacities, so capacities are estimated by least squares and snapped to the classes $\{10,40,100\}$\,kbps. The recovered capacities sum exactly to the corpus totals (600, 2\,000 and 6\,200\,kbps), and they reproduce the reported mean and maximum utilization with an error below $10^{-4}$.
+
+Routings produced by our solvers have no simulation output, so their KPIs are predicted. For each KPI a gradient-boosted tree model~\cite{chen2016} is trained on 25 queueing features: utilization statistics, per-path M/M/1 delay~\cite{kleinrock1975}, fluid-model loss and hop counts. On the held-out files the coefficient of determination is 0.997 for mean delay, 0.988 for jitter and 0.999 for loss. The analytic M/M/1 features alone reach 0.974 for delay. For synthetic networks larger than the 50-node training range, the analytic M/M/1 delay and fluid loss are used directly.
+
+% =====================================================================
+\section{Proposed Methodology}
+
+Fig.~\ref{fig:flow} summarizes the methodology, which runs in six steps:
+\begin{enumerate}
+\item \textit{Data preparation:} consolidate the corpus, check its quality and recover the link sets and capacities (Section~III).
+\item \textit{Instance generation:} take held-out traffic matrices and compute $K=4$ candidate paths per flow with Yen's algorithm.
+\item \textit{QUBO formulation:} encode per-flow path selection as a QUBO with a congestion-aware cost (Sections~IV-A to IV-C).
+\item \textit{Certification:} compute a Frank--Wolfe lower bound for every instance (Section~IV-D).
+\item \textit{Optimization:} solve each instance with nine solvers under a shared budget and equal tuning (Sections~IV-E and IV-F).
+\item \textit{Evaluation:} audit capacity, predict KPIs, and compare speed at matched quality with paired statistical tests (Section~IV-G).
+\end{enumerate}
+
+\begin{figure*}[!t]
+\centering
+\begin{tikzpicture}[node distance=6mm and 9mm, font=\footnotesize,
+  step/.style={draw, rounded corners=3pt, align=left, text width=50mm, minimum height=19mm, inner sep=4pt},
+  data/.style={step, fill=blue!6},
+  solve/.style={step, fill=green!8},
+  check/.style={step, fill=orange!12},
+  ar/.style={-{Stealth[length=2.2mm]}, thick}]
+\node[data] (s1) {\textbf{1. Data preparation}\\[1pt]
+  $\bullet$ BNN-UPC corpus, 375k samples~\cite{bnn_datasets}\\
+  $\bullet$ quality and leakage checks\\
+  $\bullet$ link-set and capacity recovery};
+\node[data, right=of s1] (s2) {\textbf{2. Instance generation}\\[1pt]
+  $\bullet$ held-out traffic matrices\\
+  $\bullet$ $K=4$ Yen paths per flow\\
+  $\bullet$ 3 real + synthetic, 14--200 nodes};
+\node[data, right=of s2] (s3) {\textbf{3. QUBO formulation}\\[1pt]
+  $\bullet$ congestion-aware cost $J$, Eq.~\eqref{eq:obj}\\
+  $\bullet$ one-hot penalties $P_f$, Eq.~\eqref{eq:qubo}\\
+  $\bullet$ sparse $Q$ via incidence matrix $D$};
+\node[check, below=of s3] (s4) {\textbf{4. Certification}\\[1pt]
+  $\bullet$ convex relaxation of $J$\\
+  $\bullet$ Frank--Wolfe lower bound LB\\
+  $\bullet$ certified gap $(J-\mathrm{LB})/\mathrm{LB}$};
+\node[solve, left=of s4] (s5) {\textbf{5. Optimization}\\[1pt]
+  $\bullet$ SP, SA, TS, GA, PSO (classical)\\
+  $\bullet$ SQA, SB, QEA, QPSO (QI)\\
+  $\bullet$ shared budget $E$, equal tuning};
+\node[check, left=of s5] (s6) {\textbf{6. Evaluation}\\[1pt]
+  $\bullet$ capacity audit, run-status log\\
+  $\bullet$ KPI prediction (tree model / M/M/1)\\
+  $\bullet$ time-to-target speedup, Wilcoxon+Holm};
+\draw[ar] (s1) -- (s2); \draw[ar] (s2) -- (s3); \draw[ar] (s3) -- (s4);
+\draw[ar] (s4) -- (s5); \draw[ar] (s5) -- (s6);
+\end{tikzpicture}
+\caption{Proposed methodology in six steps (numbering as in Section~IV). Blue: building the problem from the data. Orange: certification and fair evaluation. Green: solving with nine methods under identical conditions.}
+\label{fig:flow}
+\end{figure*}
+
+
+\subsection{Decision variables}
+Let $G=(V,E)$ have $L$ directed links with capacity $c_l$. Each flow $f$ in the set $\mathcal F$ ($|\mathcal F|=F$) has demand $d_f$ and at most $K=4$ loop-free candidate paths $\mathcal P_f$ obtained with Yen's algorithm~\cite{yen1971}. The incidence entry $A_{l,(f,p)}=1$ if path $p$ of flow $f$ traverses link $l$. The binary variable $x_{f,p}$ selects that path.
+
+\subsection{Cost function}
+Link load is $L_l=\sum_{f,p}d_fA_{l,(f,p)}x_{f,p}$. The M/M/1 delay term $u/(1-u)$ with $u=L_l/c_l$ has the series $u+u^2+\dots$. Truncating after the second order and amplifying the quadratic part yields
+\begin{equation}
+J(\mathbf x)=\sum_{l\in E}\Big(\frac{L_l}{c_l}+\gamma\frac{L_l^2}{c_l^2}\Big),\qquad \gamma=2 .
+\label{eq:obj}
+\end{equation}
+The linear part favors short paths, and the quadratic part spreads traffic away from hot links, in line with observation (ii). Each flow must use exactly one candidate,
+\begin{equation}
+\textstyle\sum_{p\in\mathcal P_f}x_{f,p}=1\ \ \forall f,\qquad x_{f,p}\in\{0,1\}.
+\label{eq:onehot}
+\end{equation}
+Candidates are valid source--destination paths, so flow conservation holds automatically. All demand is always admitted, so no method can improve delay by dropping traffic. Capacity $L_l\le c_l$ is checked after solving, and a routing that violates it is logged as \emph{capacity violated}.
+
+\subsection{QUBO form}
+Moving \eqref{eq:onehot} into the objective as a penalty gives
+\begin{equation}
+H(\mathbf x)=J(\mathbf x)+\sum_{f}P_f\Big(1-\sum_{p}x_{f,p}\Big)^{2}
+\label{eq:qubo}
+\end{equation}
+over $n=FK$ binaries. Let $D\in\mathbb R^{L\times n}$ be the demand-weighted incidence matrix, $\mathbf a=(1/c_l)$ and $\mathbf b=(\gamma/c_l^2)$. Then $H=\mathbf x^{\top}Q\mathbf x+\sum_fP_f$ with
+\begin{equation}
+Q=D^{\top}\mathrm{diag}(\mathbf b)D+\mathrm{diag}(D^{\top}\mathbf a)+\textstyle\bigoplus_{f}P_f(\mathbf 1\mathbf 1^{\top}-2I).
+\end{equation}
+Every term of $J$ is non-negative, so selecting a second path for a flow can only add cost. The only harmful constraint violation is a flow with no path. Setting $P_f=1.2\max_p\Delta J_{f,p}$, slightly above the costliest single path of that flow, removes this violation at every minimizer without inflating the energy scale. A capacity constraint would need slack bits for every link and dense couplings, so we leave it as an audit. The solvers only use products with $D$, which cost $O(FK\bar H)$ for mean path length $\bar H$. The dense $Q$ is never stored.
+
+\subsection{Optimality certificate}
+Relaxing $\mathbf x$ to the product of per-flow simplices makes \eqref{eq:obj} convex. The Frank--Wolfe duality gap~\cite{frank1956} then gives a valid lower bound $\mathrm{LB}$ for every instance. Each solution is reported by its certified gap $100(J-\mathrm{LB})/\mathrm{LB}$, an upper bound on its true distance from the integer optimum.
+
+
+\subsection{Algorithms}
+\textit{Classical.} The classical set comprises shortest path (SP), simulated annealing (SA)~\cite{kirkpatrick1983}, tabu search (TS)~\cite{glover1989}, a genetic algorithm (GA)~\cite{holland1975} and particle swarm optimization (PSO)~\cite{kennedy1995}.
+
+\textit{Quantum-inspired.} SQA uses $M$ Potts-valued Trotter replicas coupled with strength $J_\perp=-\tfrac{MT}{2}\ln\tanh\tfrac{\Gamma}{MT}$ while the transverse field $\Gamma$ decays~\cite{martonak2002}. Ballistic SB integrates the Ising form of \eqref{eq:qubo} ($s=2x-1$) with perfectly inelastic walls~\cite{goto2021}. QEA evolves $K$-level qudit amplitudes with rotation gates~\cite{han2002}. QPSO draws particle positions from a quantum potential well~\cite{sun2004}.
+
+SA, TS and SQA change one flow per move and update the cost exactly in $O(H^2)$. PSO and QPSO use a one-hot real encoding decoded by argmax, so path indices carry no artificial order.
+
+\subsection{Shared budget and tuning}
+All solvers are charged in full-evaluation equivalents $E$ (Table~\ref{tab:budget}), and convergence traces are recorded against $E$. Every method gets exactly twelve configurations for tuning: its default plus eleven random draws from declared ranges. Tuning runs on the heaviest \emph{training} traffic matrix of each topology. A separate tuning of identical size, on a 75-node synthetic network, serves the scalability study. All timings use \texttt{time.perf\_counter} on one core of an Apple M1 with 8\,GB of memory, after JIT compilation has warmed up. The only exception is the multi-core test, which uses 8 threads. Controller time is QUBO construction plus solving, and work done only to log traces is not timed.
+
+\begin{table}[t]
+\centering
+\caption{Budget Unit $E$ and Cost per Unit}
+\label{tab:budget}
+\begin{tabular}{@{}lll@{}}
+\toprule
+Solver & One unit of $E$ & Time per unit \\
+\midrule
+SA & one sweep of $F$ moves & $O(FH^2)$ \\
+TS & $F(K-1)$ candidate moves$/(K-1)$ & $O(FH^2)$ \\
+SQA ($M$ replicas) & one sweep$/M$ & $O(FH^2)$ \\
+SB ($R$ trajectories) & one step$/2R$ & $O(FK\bar H)$ \\
+GA, PSO, QEA, QPSO & one generation$/50$ & $O(F(\bar H+K))$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Speed at equal quality}
+Let $T_{\varepsilon}$ be the time a run needs to come within $\varepsilon=1\,\%$ of the best cost found for its instance. For a QI method $q$ paired with a classical method $c$, the speedup is
+\begin{equation}
+S=\operatorname{median}\big(T_{\varepsilon}^{(c)}/T_{\varepsilon}^{(q)}\big),
+\end{equation}
+computed over paired runs in which both methods reached the target, with a 95\,\% bootstrap interval. A pair is labeled \emph{not comparable} when either method reaches the target in fewer than half of its runs. Final costs and runtimes are compared with the paired Wilcoxon signed-rank test~\cite{wilcoxon1945} at $\alpha=0.05$ with Holm correction, and effect sizes are reported as rank-biserial correlations.
+
+% =====================================================================
+\section{Experiments}
+
+Table~\ref{tab:design} summarizes the five experiments. Evaluation traffic always comes from the held-out split. The main budget is $E=20\,000$, and the scalability runs use $E=5\,000$.
+
+\begin{table}[t]
+\centering
+\caption{Experimental Plan (2\,019 Runs)}
+\label{tab:design}
+\begin{tabular}{@{}p{1.3cm}p{5.0cm}r@{}}
+\toprule
+ID & Content & Runs \\
+\midrule
+A & 3 real networks $\times$ 10 test matrices ($\lambda$ 8--18) $\times$ 3 seeds $\times$ 9 methods & 810 \\
+C & ablation: SA tunings, SQA without coupling, SB warm start, SB$\to$SQA hybrid; 6 matrices $\times$ 3 seeds & 486 \\
+B & 7 sizes (14--200 nodes) $\times$ 3 matrices $\times$ 3 seeds $\times$ 9 methods & 567 \\
+B2 & B with each method stopped at SA's wall-clock time & 126 \\
+P & SQA and SB on 8 threads vs.\ one core, 50--200 nodes & 30 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% =====================================================================
+\section{Results}
+
+\subsection{Distance from optimality}
+Table~\ref{tab:gap} lists the certified gaps of Experiment~A. SA, TS and SQA end within 0.06\,\% of the lower bound on NSFNet and within 0.015\,\% on the two larger networks, so their solutions are essentially optimal. The run-to-run spread is also tiny: on Germany50 the standard deviation of the gap over 30 runs is 0.001--0.004 points. SB stops between 0.5\,\% and 1.9\,\% above the bound. GA remains competitive on the smaller networks but drifts to 6\,\% on Germany50. QEA, QPSO and PSO degrade most quickly with problem size and reach 25--34\,\% on Germany50. Shortest path is 8--41\,\% above the bound.
+
+\begin{table}[t]
+\centering
+\caption{Certified Gap to the Frank--Wolfe Bound (Mean $\pm$ SD over 30 Runs, \%) and Share of Capacity-Feasible Routings}
+\label{tab:gap}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Method & NSFNet & GEANT2 & Germany50 & Feasible \\
+\midrule
+SP   & $8.00\pm1.15$ & $16.75\pm2.22$ & $41.13\pm3.77$ & 43\,\% \\
+GA   & $0.38\pm0.17$ & $0.50\pm0.08$ & $5.99\pm0.37$ & 97\,\% \\
+PSO  & $3.87\pm1.00$ & $10.21\pm1.52$ & $33.90\pm3.28$ & 68\,\% \\
+SA   & $0.060\pm0.018$ & $0.009\pm0.004$ & $0.003\pm0.001$ & 97\,\% \\
+TS   & $0.063\pm0.018$ & $0.014\pm0.006$ & $0.006\pm0.004$ & 97\,\% \\
+SQA  & $0.058\pm0.016$ & $0.009\pm0.003$ & $0.009\pm0.003$ & 97\,\% \\
+SB   & $0.54\pm0.17$ & $1.52\pm0.40$ & $1.94\pm0.27$ & 96\,\% \\
+QEA  & $0.19\pm0.07$ & $2.25\pm0.26$ & $25.62\pm1.93$ & 87\,\% \\
+QPSO & $2.25\pm0.64$ & $4.38\pm0.66$ & $25.12\pm1.84$ & 83\,\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Shortest path overloads at least one link in 57\,\% of the instances; its peak utilization averages 89\,\%, 101\,\% and 119\,\% on the three networks. The best solvers remove every violation on GEANT2 and Germany50. On one NSFNet test matrix none of the nine methods found a capacity-feasible routing among the $K=4$ candidates, which explains the 97\,\% ceiling in Table~\ref{tab:gap}.
+
+\subsection{Network KPIs}
+Table~\ref{tab:kpi} reports the predicted KPIs on Germany50, the largest real network. Compared with SP, the near-optimal routings lower the mean delay from 577\,ms to 190\,ms (67\,\%), the 95th-percentile flow delay from 4.47\,s to 0.44\,s, and loss from 2.23\,\% to below 0.001\,\%. Throughput rises from 349 to 359\,kbps, which is the full offered load. The delay reduction is 45\,\% on GEANT2 and 30\,\% on NSFNet. Routings with larger certified gaps translate into visibly worse KPIs: QEA and QPSO raise the mean delay on Germany50 by 53--64\,\% over the near-optimal routings. The modeled energy differs by less than 1\,\% across methods, because static power dominates the model.
+
+\begin{table*}[t]
+\centering
+\caption{Germany50, Experiment A: Mean over 30 Runs (Delay and Loss Predicted by the KPI Model; Controller Time Is the Median for the Full Budget)}
+\label{tab:kpi}
+\small
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}llrrrrrrrrr@{}}
+\toprule
+Method & Family & Delay (ms) & p95 delay (ms) & Thr. (kbps) & PDR (\%) & Loss (\%) & Max util. (\%) & Jain & Ctrl. time (s) & Gap (\%) \\
+\midrule
+SP   & baseline  & 576.6 & 4471 & 349.2 & 97.77 & 2.235 & 119.1 & 0.642 & 0.02 & 41.13 \\
+GA   & classical & 196.4 & 471 & 358.9 & 99.999 & 0.001 & 66.3 & 0.820 & 1.26 & 5.99 \\
+PSO  & classical & 448.1 & 3259 & 353.6 & 98.83 & 1.171 & 105.3 & 0.683 & 2.92 & 33.90 \\
+SA   & classical & 190.4 & 441 & 358.9 & 99.999 & 0.001 & 66.9 & 0.812 & 6.96 & 0.003 \\
+TS   & classical & 190.4 & 443 & 358.9 & 99.999 & 0.001 & 66.8 & 0.812 & 3.93 & 0.006 \\
+SQA  & QI        & 190.4 & 440 & 358.9 & 99.999 & 0.001 & 66.8 & 0.812 & 7.49 & 0.009 \\
+SB   & QI        & 191.5 & 447 & 358.9 & 99.999 & 0.001 & 66.6 & 0.826 & 2.95 & 1.94 \\
+QEA  & QI        & 312.0 & 1938 & 357.8 & 99.76 & 0.236 & 87.5 & 0.735 & 7.64 & 25.62 \\
+QPSO & QI        & 290.9 & 1626 & 358.1 & 99.84 & 0.156 & 87.2 & 0.754 & 4.38 & 25.12 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{Budget time versus time to quality}
+Measured by the time to finish the budget, SB looks like the fastest QI method. It completes $E=20\,000$ in 0.37--0.42 of SA's time and 0.74--0.84 of TS's time. Measured at equal quality, the picture reverses (Fig.~\ref{fig:conv} and Table~\ref{tab:speed}). SB needs 18\,000--19\,500\,$E$ before it reaches 1\,\% of the best known cost. It gets there in all NSFNet runs, in 7\,\% of GEANT2 runs and in no Germany50 run. On NSFNet, SA reaches the same target 16 times sooner (Holm-corrected $p<10^{-7}$).
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.98\textwidth]{fig2b_convergence_vs_iterations.png}
+\caption{Median gap to the best known cost against the number of evaluation equivalents $E$ (Experiment A, 30 runs per curve). The dotted line marks the 1\,\% target.}
+\label{fig:conv}
+\end{figure*}
+
+\begin{table}[t]
+\centering
+\caption{Speedup at Equal Quality (1\,\% Target, Experiment A). $S>1$ Means the QI Method Is Faster.}
+\label{tab:speed}
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}llrl@{}}
+\toprule
+Pair & Network & $S$ [95\,\% CI] & Verdict \\
+\midrule
+SQA vs SA & NSFNet & 0.91 [0.80, 0.97] & SA faster \\
+          & GEANT2 & 0.85 [0.78, 1.00] & no clear difference \\
+          & Germany50 & 6.51 [5.72, 7.56] & SQA faster \\
+SQA vs TS & NSFNet & 0.07 [0.07, 0.08] & TS faster \\
+          & GEANT2 & 0.54 [0.45, 0.59] & TS faster \\
+          & Germany50 & 6.15 [5.87, 6.38] & SQA faster \\
+SB vs SA  & NSFNet & 0.06 [0.06, 0.07] & SA faster \\
+          & GEANT2, Ger50 & --- & not comparable \\
+QEA vs GA & NSFNet & 0.19 [0.17, 0.23] & GA faster \\
+          & GEANT2, Ger50 & --- & not comparable \\
+QPSO vs PSO & all three & --- & not comparable \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+SQA is the only QI method with a statistically clear win. On Germany50 it enters the 1\,\% band after about 128\,$E$ (0.07\,s). Quality-tuned SA first stalls near 1.5\,\% and needs about 1\,100\,$E$ (0.46\,s), and TS needs about 2\,100\,$E$ (0.42\,s). On the two smaller networks, SA and TS are as fast as or faster than SQA. The final costs of SA and SQA differ by at most 0.006\,\%, which is significant on Germany50 in SA's favor but has no practical relevance. Among the population methods, QPSO always ends below PSO (by 1.6--6.5 points, Holm $p<10^{-7}$), but neither reaches the target. QEA beats GA in cost only on NSFNet and is 4.9--6.5 times slower per run. Fig.~\ref{fig:rq} shows all methods in the runtime--quality plane.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.98\textwidth]{fig3b_runtime_vs_quality.png}
+\caption{Solver time (median and interquartile range) against certified gap (mean with 95\,\% interval) for each method and network. The best positions are toward the lower left.}
+\label{fig:rq}
+\end{figure*}
+
+\subsection{Ablation: where does SQA's lead come from?}
+Experiment~C isolates the components of SQA (Table~\ref{tab:abl}). Without the Trotter coupling, SQA's gap on Germany50 rises from 0.013\,\% to 0.17\,\%, the same level as SA held at SQA's effective constant temperature (0.17\,\%). The coupling therefore does real work. However, an SA schedule tuned for speed instead of final quality reaches the 1\,\% target on Germany50 in 0.043\,s, compared with 0.12\,s for SQA in the same experiment, and also finishes at a lower gap. The Germany50 advantage of SQA in Table~\ref{tab:speed} is thus a property of the quality-tuned SA schedule, not of the quantum-inspired dynamics. Starting SB from the shortest-path solution increases its gap on all three networks, by 0.3 to 0.7 points. The hybrid that hands SB's result to a reverse-annealed SQA matches SQA's final quality, but spends about 5\,000\,$E$ on the SB stage first and so reaches the target 6--17 times later.
+
+\begin{table}[t]
+\centering
+\caption{Ablation (Experiment C, 18 Runs per Row): Final Gap (\%) and Median Time to the 1\,\% Target (s)}
+\label{tab:abl}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+ & \multicolumn{2}{c}{GEANT2} & \multicolumn{2}{c}{Germany50} \\
+Variant & gap & $T_{1\%}$ & gap & $T_{1\%}$ \\
+\midrule
+SA, quality-tuned & 0.011 & 0.021 & 0.005 & 0.956 \\
+SA, speed-tuned & 0.014 & 0.017 & 0.005 & 0.043 \\
+SA, const.\ $T$ = SQA eff.\ $T$ & 0.048 & 0.017 & 0.174 & 0.045 \\
+SQA & 0.012 & 0.023 & 0.013 & 0.116 \\
+SQA, no replica coupling & 0.049 & 0.022 & 0.172 & 0.150 \\
+SB$\to$reverse SQA (hybrid) & 0.012 & 0.239 & 0.013 & 2.003 \\
+TS & 0.018 & 0.011 & 0.011 & 0.664 \\
+SB & 1.107 & 0.728$^{\dagger}$ & 1.617 & --- \\
+SB, SP warm start & 1.763 & --- & 2.233 & --- \\
+\bottomrule
+\multicolumn{5}{@{}l@{}}{\footnotesize $^{\dagger}$reached in 11\,\% of runs; --- target never reached.}
+\end{tabular}
+\end{table}
+
+\subsection{Scalability}
+Table~\ref{tab:scale} and Fig.~\ref{fig:scale} extend the comparison to synthetic networks with up to 200 nodes, 39\,800 flows and 159\,200 binary variables. Solver time grows roughly linearly with the number of variables for every method. SA and SQA keep certified gaps below 0.01\,\% at every size. TS, by contrast, loses quality beyond 50 nodes (0.7\,\% at 75 nodes, 20\,\% at 200), and GA, PSO, QEA and QPSO stay at 26--46\,\% above the bound once networks reach 75 nodes. From 75 nodes upward SB keeps a steady gap of 4.4--6.1\,\% at about half of SA's runtime. When every method is stopped at SA's wall-clock time (B2), SB ends at 3.0\,\% on the 200-node network, still ahead of TS (11.1\,\%) and GA (31.6\,\%) but well behind SA (0.0005\,\%). At 200 nodes, SA reaches the 2\,\% target in 0.87\,s, compared with 1.47\,s for SQA.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig6b_equal_time.png}
+\caption{Certified gap against the number of QUBO variables (14--200 nodes) when every method is stopped at SA's wall-clock time (Experiment B2).}
+\label{fig:scale}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\caption{200-Node Network (159\,200 Variables, 9 Runs): Time, Certified Gap and Predicted Delay}
+\label{tab:scale}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Method & Time (s) & Gap (\%) & Delay (ms) \\
+\midrule
+SP & 0.004 & 44.48 & 400.6 \\
+GA & 5.42 & 41.47 & 342.0 \\
+TS & 12.82 & 19.97 & 114.0 \\
+SB & 12.73 & 4.87 & 98.2 \\
+SA & 27.73 & 0.0005 & 93.7 \\
+SQA & 31.99 & 0.006 & 93.7 \\
+QEA & 33.80 & 43.79 & 383.7 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Multi-core execution}
+Replica-parallel SQA and trajectory-parallel SB were run on 8 threads (Fig.~\ref{fig:par}). SQA gains 2.3--2.7$\times$ over its single-core version with unchanged quality. SB gains only 1.1--1.7$\times$, most likely because its sparse gradient computation is limited by memory bandwidth. At 200 nodes, parallel SQA finishes the budget in 12.4\,s, against 29.5\,s for single-core SA. It still needs 1.55\,s to reach the 2\,\% target, compared with 1.01\,s for single-core SA. Parallelism shortens SQA's total run time but does not make it reach good quality sooner than SA.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig12_parallel_speedup.png}
+\caption{Solver time on 50-, 100- and 200-node networks for single-core SA and for SQA and SB on one core and on 8 threads.}
+\label{fig:par}
+\end{figure}
+
+% =====================================================================
+\section{Threats to Validity}
+\label{sec:threats}
+
+\textit{Predicted rather than simulated KPIs.} Delay and loss of new routings are predicted, not simulated. Near-optimal routings load their busiest links less than any routing in the corpus. On Germany50, for example, only 30\,\% of SA's routings have a maximum utilization inside the training range, so the tree model is extrapolating. The analytic M/M/1 model, which needs no training data, predicts larger delay reductions than the tree model (e.g.\ 72\,\% versus 59\,\% for SA on Germany50) and gives nearly the same ranking of methods. The direction of every conclusion is therefore unchanged, even if the magnitudes are uncertain. A packet-level replay of the routings in Mininet is left for future work.
+
+\textit{Surrogate objective.} The bound certifies optimality of \eqref{eq:obj}, not of delay itself. Across the methods applied to an instance, the median Spearman correlation between QUBO cost and predicted delay is 0.93. Lowering $\gamma$ from 2 to 0 raises the delay of the resulting routings by 15--22\,\%, while raising it to 8 changes delay by less than 2\,\%.
+
+\textit{Scope.} Capacities are reconstructed from the corpus and synthetic traffic is uniform on average. Each flow has four candidate paths, the networks have at most 200 nodes, and all timings come from one laptop. The bound is a relaxation bound, so the true gaps can only be smaller than those reported.
+
+% =====================================================================
+\section{Conclusion}
+We compared four quantum-inspired and five classical routing methods on per-flow SDN path selection, with equal budgets, equal tuning effort, certified gaps and speed measured at matched quality. Three conclusions follow. First, SA, TS and SQA reach routings within 0.01\,\% of a provable lower bound on real networks. These routings cut the predicted mean delay on Germany50 by two-thirds relative to shortest path and remove all capacity overloads there. Second, the speed advantage often attributed to simulated bifurcation comes from finishing a budget early. At equal quality SB is never faster, and on the largest real network it never reaches the 1\,\% target. Third, SQA's 6.5-fold gain over quality-tuned SA on Germany50 is real, but a speed-tuned SA schedule recovers it. Swarm and evolutionary QI variants did not reach the target on GEANT2 or Germany50. For an SDN controller that must recompute routes on a single CPU, a well-tuned SA or SQA is the recommended choice, and a fast QI method is only useful if it is judged by the time it takes to reach the required quality. Future work will replay the routings in Mininet with Open vSwitch, extend the study to larger networks and more candidate paths, and run the same protocol on quantum annealing hardware. The datasets used in this study are publicly available~\cite{bnn_datasets}.
+
+\section*{Acknowledgment}
+The authors gratefully acknowledge Sri Mata Amritanandamayi Devi (Amma), Chancellor, Amrita Vishwa Vidyapeetham, for her inspiration and for providing financial support toward the Article Processing Charges (APC) of this publication.
+
+% =====================================================================
+\begin{thebibliography}{99}
+
+\bibitem{mckeown2008} N. McKeown \emph{et al.}, ``OpenFlow: Enabling innovation in campus networks,'' \emph{ACM SIGCOMM Comput. Commun. Rev.}, vol. 38, no. 2, pp. 69--74, 2008.
+
+\bibitem{kreutz2015} D. Kreutz \emph{et al.}, ``Software-defined networking: A comprehensive survey,'' \emph{Proc. IEEE}, vol. 103, no. 1, pp. 14--76, 2015.
+
+\bibitem{jain2013} S. Jain \emph{et al.}, ``B4: Experience with a globally-deployed software defined WAN,'' in \emph{Proc. ACM SIGCOMM}, 2013, pp. 3--14.
+
+\bibitem{kleinberg1996} J. M. Kleinberg, ``Approximation algorithms for disjoint paths problems,'' Ph.D. dissertation, MIT, Cambridge, MA, USA, 1996.
+
+\bibitem{fortz2000} B. Fortz and M. Thorup, ``Internet traffic engineering by optimizing OSPF weights,'' in \emph{Proc. IEEE INFOCOM}, 2000, pp. 519--528.
+
+\bibitem{kirkpatrick1983} S. Kirkpatrick, C. D. Gelatt, and M. P. Vecchi, ``Optimization by simulated annealing,'' \emph{Science}, vol. 220, no. 4598, pp. 671--680, 1983.
+
+\bibitem{glover1989} F. Glover, ``Tabu search---Part I,'' \emph{ORSA J. Comput.}, vol. 1, no. 3, pp. 190--206, 1989.
+
+\bibitem{holland1975} J. H. Holland, \emph{Adaptation in Natural and Artificial Systems}. Ann Arbor, MI, USA: Univ. Michigan Press, 1975.
+
+\bibitem{kennedy1995} J. Kennedy and R. Eberhart, ``Particle swarm optimization,'' in \emph{Proc. ICNN}, 1995, vol. 4, pp. 1942--1948.
+
+\bibitem{kadowaki1998} T. Kadowaki and H. Nishimori, ``Quantum annealing in the transverse Ising model,'' \emph{Phys. Rev. E}, vol. 58, no. 5, pp. 5355--5363, 1998.
+
+\bibitem{lucas2014} A. Lucas, ``Ising formulations of many NP problems,'' \emph{Front. Phys.}, vol. 2, Art. no. 5, 2014.
+
+\bibitem{martonak2002} R. Marto\v{n}\'{a}k, G. E. Santoro, and E. Tosatti, ``Quantum annealing by the path-integral Monte Carlo method: The two-dimensional random Ising model,'' \emph{Phys. Rev. B}, vol. 66, Art. no. 094203, 2002.
+
+\bibitem{goto2019} H. Goto, K. Tatsumura, and A. R. Dixon, ``Combinatorial optimization by simulating adiabatic bifurcations in nonlinear Hamiltonian systems,'' \emph{Sci. Adv.}, vol. 5, no. 4, Art. no. eaav2372, 2019.
+
+\bibitem{goto2021} H. Goto \emph{et al.}, ``High-performance combinatorial optimization based on classical mechanics,'' \emph{Sci. Adv.}, vol. 7, no. 6, Art. no. eabe7953, 2021.
+
+\bibitem{han2002} K.-H. Han and J.-H. Kim, ``Quantum-inspired evolutionary algorithm for a class of combinatorial optimization,'' \emph{IEEE Trans. Evol. Comput.}, vol. 6, no. 6, pp. 580--593, 2002.
+
+\bibitem{sun2004} J. Sun, B. Feng, and W. Xu, ``Particle swarm optimization with particles having quantum behavior,'' in \emph{Proc. IEEE CEC}, 2004, pp. 325--331.
+
+\bibitem{ronnow2014} T. F. R{\o}nnow \emph{et al.}, ``Defining and detecting quantum speedup,'' \emph{Science}, vol. 345, no. 6195, pp. 420--424, 2014.
+
+\bibitem{stampa2017} G. Stampa \emph{et al.}, ``A deep-reinforcement learning approach for software-defined networking routing optimization,'' 2017, \emph{arXiv:1709.07080}.
+
+\bibitem{rusek2020} K. Rusek \emph{et al.}, ``RouteNet: Leveraging graph neural networks for network modeling and optimization in SDN,'' \emph{IEEE J. Sel. Areas Commun.}, vol. 38, no. 10, pp. 2260--2270, 2020.
+
+\bibitem{bnn_datasets} Barcelona Neural Networking Center (BNN-UPC), ``Network modeling datasets,'' GitHub repository, 2019. [Online]. Available: https://github.com/BNN-UPC/NetworkModelingDatasets
+
+\bibitem{glover2019} F. Glover, G. Kochenberger, and Y. Du, ``Quantum bridge analytics I: A tutorial on formulating and using QUBO models,'' \emph{4OR}, vol. 17, pp. 335--371, 2019.
+
+\bibitem{wang2016} C. Wang, H. Chen, and E. Jonckheere, ``Quantum versus simulated annealing in wireless interference network optimization,'' \emph{Sci. Rep.}, vol. 6, Art. no. 25797, 2016.
+
+\bibitem{kim2019} M. Kim, D. Venturelli, and K. Jamieson, ``Leveraging quantum annealing for large MIMO processing in centralized radio access networks,'' in \emph{Proc. ACM SIGCOMM}, 2019, pp. 241--255.
+
+\bibitem{yen1971} J. Y. Yen, ``Finding the $K$ shortest loopless paths in a network,'' \emph{Manage. Sci.}, vol. 17, no. 11, pp. 712--716, 1971.
+
+\bibitem{kleinrock1975} L. Kleinrock, \emph{Queueing Systems, Vol. 1: Theory}. New York, NY, USA: Wiley, 1975.
+
+\bibitem{frank1956} M. Frank and P. Wolfe, ``An algorithm for quadratic programming,'' \emph{Naval Res. Logist. Quart.}, vol. 3, nos. 1--2, pp. 95--110, 1956.
+
+\bibitem{chen2016} T. Chen and C. Guestrin, ``XGBoost: A scalable tree boosting system,'' in \emph{Proc. ACM SIGKDD}, 2016, pp. 785--794.
+
+\bibitem{wilcoxon1945} F. Wilcoxon, ``Individual comparisons by ranking methods,'' \emph{Biometrics Bull.}, vol. 1, no. 6, pp. 80--83, 1945.
+
+\end{thebibliography}
+
+\end{document}

@@ -1,0 +1,10 @@
+method,capacity violated,ok
+GA,3,87
+PSO,29,61
+QEA,12,78
+QPSO,15,75
+SA,3,87
+SB,4,86
+SP,51,39
+SQA,3,87
+TS,3,87

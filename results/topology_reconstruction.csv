@@ -1,0 +1,4 @@
+topology,nodes,links,links@10kbps,links@40kbps,links@100kbps,sum_capacity,dataset_total_capacity,max_err_util_mean,max_err_util_max
+nsfnetbw,14,42,36,6,0,600.0,600.0,6.21375843312677e-06,3.8010540485355904e-05
+geant2bw,24,74,32,42,0,2000.0,2000.0,4.783423868337522e-06,6.99949419498136e-05
+germany50bw,50,176,60,100,16,6200.0,6200.0,4.94881901147437e-06,8.499932587147097e-05
